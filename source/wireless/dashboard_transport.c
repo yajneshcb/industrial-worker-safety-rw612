@@ -12,6 +12,9 @@
 #include "mbedtls/entropy.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
+#if defined(MBEDTLS_PSA_CRYPTO_C)
+#include "psa/crypto.h"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
 #include "lwip/netdb.h"
@@ -100,6 +103,22 @@ int DASHBOARD_PostJson(const char *host, const char *path, unsigned short port,
         return -1;
     }
 
+#if defined(MBEDTLS_PSA_CRYPTO_C)
+    {
+        static bool s_psaReady = false;
+        if (!s_psaReady)
+        {
+            psa_status_t psa_status = psa_crypto_init();
+            if (psa_status != PSA_SUCCESS)
+            {
+                PRINTF(">> TLS: psa_crypto_init failed (%d)\r\n", (int)psa_status);
+                return -10;
+            }
+            s_psaReady = true;
+        }
+    }
+#endif
+
     mbedtls_ssl_init(&ssl);
     mbedtls_ssl_config_init(&config);
     mbedtls_entropy_init(&entropy);
@@ -114,11 +133,13 @@ int DASHBOARD_PostJson(const char *host, const char *path, unsigned short port,
     result = mbedtls_ctr_drbg_seed(&random, mbedtls_entropy_func, &entropy, NULL, 0U);
     if (result != 0)
     {
+        PRINTF(">> TLS: ctr_drbg_seed failed (%d)\r\n", result);
         goto cleanup;
     }
     result = mbedtls_x509_crt_parse(&ca, (const unsigned char *)g_app_ca_bundle, g_app_ca_bundle_len);
     if (result != 0)
     {
+        PRINTF(">> TLS: x509_crt_parse failed (%d)\r\n", result);
         goto cleanup;
     }
 
@@ -184,6 +205,7 @@ int DASHBOARD_PostJson(const char *host, const char *path, unsigned short port,
     } while ((result == MBEDTLS_ERR_SSL_WANT_READ) || (result == MBEDTLS_ERR_SSL_WANT_WRITE));
     if (result != 0)
     {
+        PRINTF(">> TLS: ssl_handshake failed (%d)\r\n", result);
         goto cleanup;
     }
 

@@ -806,7 +806,7 @@ def serial_reader() -> None:
             ports = list(list_ports.comports())
         except Exception as exc:
             LOG.debug("Serial port scan failed: %s", exc)
-        match = next((port for port in ports if any(term in f"{port.description} {port.manufacturer} {port.hwid}".lower() for term in ("mcu-link", "mcu link", "nxp", "jlink", "j-link"))), None)
+        match = next((port for port in ports if any(term in f"{port.description} {port.manufacturer} {port.hwid}".lower() for term in ("mcu-link", "mcu link", "nxp", "jlink", "j-link", "segger", "vid:pid=1366", "vid:pid=1fc9"))), None)
         if match is None:
             with store.lock:
                 store.serial_state = "Scanning — no MCU-Link port"

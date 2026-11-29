@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const $ = (selector) => document.querySelector(selector);
+  const TELEMETRY_STALE_MS = 10000;
   const fmt = (value, digits = 1) => Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '—';
   const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 
@@ -16,14 +17,11 @@
     emergencyGain: null,
     toastTimer: null,
     pollTimer: null,
-    serialPort: null,
-    serialReader: null,
-    serialConnected: false
   };
 
   const themeColors = {
-    dark: { temperature: '#45d292', gas: '#55cbb1', motion: '#a193ff', pointStroke: '#101720', placeholder: '#334155' },
-    light: { temperature: '#16a34a', gas: '#0d9488', motion: '#7c3aed', pointStroke: '#ffffff', placeholder: '#cbd5e1' }
+    dark: { temperature: '#45d292', gas: '#55cbb1', motion: '#a193ff', pointStroke: '#101720', placeholder: '#94a3b8' },
+    light: { temperature: '#16a34a', gas: '#0d9488', motion: '#7c3aed', pointStroke: '#ffffff', placeholder: '#64748b' }
   };
 
   function getCurrentTheme() {
@@ -33,7 +31,7 @@
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
     const meta = $('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'light' ? '#f8fafc' : '#090c11');
+    if (meta) meta.setAttribute('content', theme === 'light' ? '#f4f6f9' : '#0b0f19');
     const label = $('#themeToggleLabel');
     if (label) label.textContent = theme === 'light' ? 'DARK' : 'LIGHT';
     try {
@@ -54,13 +52,18 @@
       second: '2-digit',
       hour12: true
     }).toUpperCase();
-    $('#liveClock').textContent = timeStr;
-    $('#liveDate').textContent = now.toLocaleDateString('en-US', {
+    const dateStr = now.toLocaleDateString('en-US', {
       weekday: 'short',
       year: 'numeric',
       month: 'short',
       day: '2-digit'
     }).toUpperCase();
+    $('#liveClock').textContent = timeStr;
+    $('#liveDate').textContent = dateStr;
+    const mobileClock = $('#liveClockMobile');
+    const mobileDate = $('#liveDateMobile');
+    if (mobileClock) mobileClock.textContent = timeStr;
+    if (mobileDate) mobileDate.textContent = dateStr;
   }
 
   function showToast(message) {
@@ -136,9 +139,22 @@
   }
 
   function renderStatus(data) {
+    const receivedAtMs = Number(data?.received_at_ms);
+    const sampleAgeMs = Date.now() - receivedAtMs;
+    if (data?.has_telemetry && (!Number.isFinite(receivedAtMs) || sampleAgeMs > TELEMETRY_STALE_MS)) {
+      data = {
+        ...data,
+        has_telemetry: false,
+        link_state: 'Disconnected',
+        safety_state: 'OFFLINE',
+        hazard_type: 'NONE'
+      };
+    }
     state.data = data;
-    const isConnected = data.link_state === 'Connected';
     const hasTelemetry = Boolean(data.has_telemetry && data.temperature_c !== null);
+    // A fresh accepted sensor packet proves the data path is alive even if a stale
+    // transport hint in the payload still says "reconnecting".
+    const isConnected = hasTelemetry || data.link_state === 'Connected';
     const isActive = Boolean(isConnected && hasTelemetry);
 
     const badge = $('#connectionBadge');
@@ -151,8 +167,12 @@
     // ==========================================
     if (!isActive) {
       // Top connection badge
-      badge.dataset.link = 'Disconnected';
-      $('#connectionText').textContent = 'DISCONNECTED';
+      const serialState = String(data.serial_status || '').toLowerCase();
+      const connecting = ['Connecting', 'Reconnecting'].includes(data.link_state)
+        || serialState.includes('scanning') || serialState.includes('reconnecting');
+      const pendingLink = connecting ? 'Connecting' : 'Disconnected';
+      badge.dataset.link = pendingLink;
+      $('#connectionText').textContent = pendingLink.toUpperCase();
 
       // Master status banner
       banner.className = 'master-banner state-offline';
@@ -165,7 +185,11 @@
       $('#temperatureValue').textContent = '—';
       $('#temperatureGaugeValue').textContent = '—';
       $('#temperatureArc').style.strokeDasharray = '0 383';
-      $('#temperatureArc').className = 'gauge-value';
+      $('#temperatureArc').setAttribute('class', 'gauge-value');
+      if ($('#tempBarFill')) {
+        $('#tempBarFill').style.width = '0%';
+        $('#tempBarFill').className = 'temp-progress-fill';
+      }
       $('#temperatureState').textContent = 'NO SIGNAL';
       $('#temperatureState').className = 'mini-state';
       $('#temperatureMin').textContent = '—';
@@ -195,32 +219,41 @@
       gasNeedle.className = 'gas-needle';
       gasNeedle.style.left = '0%';
       $('#gasSensorLive').className = 'sensor-live';
+      $('#gasDiagnostic').textContent = 'ADC raw — · pin — V';
+      if ($('#mobileTempValue')) $('#mobileTempValue').textContent = '—';
+      if ($('#mobileAccelValue')) $('#mobileAccelValue').textContent = '—';
+      if ($('#mobileGasValue')) $('#mobileGasValue').textContent = '—';
       drawEmptySparkline($('#gasSpark'), 'Awaiting MQ-2 sensor link…');
 
-      // Section 01: Actuator Hardware Twin
+      // Section 01: Manual SOS Trigger card
+      renderSosCard(false, false);
+
+      // Hero Hardware Twin Mirror
       $('#ledNormal').className = 'hardware-led green';
       $('#ledWarning').className = 'hardware-led amber';
       $('#ledEmergency').className = 'hardware-led red';
       $('#buzzerVisual').className = 'buzzer-dial';
-      $('#buzzerStatus').textContent = 'BUZZER OFF';
+      $('#buzzerStatus').textContent = 'OFF';
       $('#buzzerMode').textContent = 'AWAITING LINK';
       $('#actuatorState').textContent = 'OFFLINE';
       $('#actuatorState').className = 'offline';
+      if ($('#heroQueueCount')) $('#heroQueueCount').innerHTML = '0 <small>PKTS</small>';
 
       // Section 02: Incident Log
       renderIncidents(data.incidents || []);
+      renderTelemetryHistory(data.history || []);
 
       // Section 03: Node Link Diagnostics
-      $('#nodeIndicator').className = 'node-indicator';
-      $('#nodeIndicatorText').textContent = 'OFFLINE';
-      $('#linkStateValue').textContent = 'DISCONNECTED';
+      $('#nodeIndicator').className = `node-indicator ${connecting ? 'connecting' : ''}`;
+      $('#nodeIndicatorText').textContent = pendingLink.toUpperCase();
+      $('#linkStateValue').textContent = pendingLink.toUpperCase();
       $('#linkSourceValue').textContent = '—';
       $('#nodePacketCount').textContent = '0';
       $('#messageIdValue').textContent = '—';
       $('#queueValue').innerHTML = '0 <small>PACKETS</small>';
       $('#queueBar').style.width = '0%';
       $('#serialStatusValue').textContent = (data.serial_status || 'Disabled').toUpperCase();
-      $('#nodeFootnote').textContent = 'Node disconnected. Awaiting telemetry stream from NXP FRDM-RW612.';
+      $('#nodeFootnote').textContent = connecting ? 'Opening the node telemetry link and waiting for its first sensor packet.' : 'Node disconnected. Awaiting telemetry stream from NXP FRDM-RW612.';
       $('#packetCount').textContent = '—';
       $('#sampleAge').textContent = '—';
 
@@ -238,18 +271,21 @@
     const hazard = String(data.hazard_type || 'NONE');
 
     // Connection badge
-    const link = ['Connected', 'Reconnecting', 'Disconnected', 'Buffered'].includes(data.link_state) ? data.link_state : 'Connected';
+    const link = data.has_telemetry ? 'Connected' : (data.link_state === 'Reconnecting' ? 'Connecting' : ['Connected', 'Connecting', 'Disconnected', 'Buffered'].includes(data.link_state) ? data.link_state : 'Disconnected');
     const badgeLink = data.buffered || Number(data.offline_queue_count || 0) > 0 ? 'Buffered' : link;
     badge.dataset.link = badgeLink;
-    $('#connectionText').textContent = badgeLink === 'Connected' ? 'LIVE · CONNECTED' : badgeLink === 'Buffered' ? 'BUFFERED' : badgeLink.toUpperCase();
+    const sourceLabel = String(data.link_source || '').toLowerCase();
+    const liveLabel = (sourceLabel.includes('wi-fi') || sourceLabel.includes('wifi')) ? 'LIVE: WIFI' : sourceLabel.includes('usb') ? 'LIVE: USB' : 'LIVE · CONNECTED';
+    $('#connectionText').textContent = badgeLink === 'Connected' ? liveLabel : badgeLink === 'Buffered' ? 'BUFFERED' : badgeLink.toUpperCase();
 
     // Banner
     banner.className = `master-banner state-${safety.toLowerCase()}`;
+    const hazardLabel = hazard && hazard !== 'NONE' ? hazard.replaceAll('_', ' ') : 'ACTIVE HAZARD';
     $('#stateLabel').textContent = safety;
     const banners = {
-      NORMAL: ['EDGE CLASSIFIER ONLINE', 'SYSTEM NORMAL — ALL WORKER PARAMETERS SECURE', 'No active hazards detected. Continuous telemetry is monitored locally and mirrored here.'],
-      WARNING: ['ADVISORY · OPERATOR ATTENTION', 'ADVISORY WARNING — ELEVATED HAZARD DETECTED', detailFor(hazard)],
-      EMERGENCY: ['CRITICAL · IMMEDIATE RESPONSE', 'CRITICAL EMERGENCY — IMMEDIATE ACTION REQUIRED', detailFor(hazard)]
+      NORMAL: ['EDGE CLASSIFIER ONLINE', 'NORMAL — ALL 4 HAZARD CHANNELS CLEAR', 'On-device classification is active. Continuous telemetry is mirrored here over Wi-Fi / USB.'],
+      WARNING: ['ADVISORY · OPERATOR ATTENTION', `WARNING — ${hazardLabel}`, detailFor(hazard)],
+      EMERGENCY: ['CRITICAL · IMMEDIATE RESPONSE', `EMERGENCY — ${hazardLabel}`, detailFor(hazard)]
     };
     const copy = banners[safety];
     $('#bannerKicker').textContent = copy[0];
@@ -265,8 +301,12 @@
     const arc = $('#temperatureArc');
     const gaugeLength = circumference * 0.75;
     arc.style.strokeDasharray = `${(gaugeLength * tempPercent / 100).toFixed(1)} ${circumference.toFixed(1)}`;
-    arc.className = `gauge-value${temp >= 50 ? ' emergency' : temp >= 40 ? ' warning' : ''}`;
+    arc.setAttribute('class', `gauge-value${temp >= 50 ? ' emergency' : temp >= 40 ? ' warning' : ''}`);
     const tempCondition = temp >= 50 ? 'emergency' : temp >= 40 ? 'warning' : 'normal';
+    if ($('#tempBarFill')) {
+      $('#tempBarFill').style.width = `${tempPercent.toFixed(1)}%`;
+      $('#tempBarFill').className = `temp-progress-fill ${tempCondition}`;
+    }
     $('#temperatureState').textContent = temp >= 50 ? 'CRITICAL' : temp >= 40 ? 'WARNING' : 'NORMAL';
     $('#temperatureState').className = `mini-state ${tempCondition}`;
     $('#temperatureMin').textContent = data.temperature_min_c !== null ? `${fmt(data.temperature_min_c, 1)}°` : '—';
@@ -274,42 +314,58 @@
 
     // Card 2: Motion
     const accel = Number(data.accel_magnitude_g);
-    $('#accelValue').textContent = fmt(accel, 2);
-    $('#axisX').textContent = signed(data.accel_x);
-    $('#axisY').textContent = signed(data.accel_y);
-    $('#axisZ').textContent = signed(data.accel_z);
-    setAxisBar('#axisBarX', data.accel_x);
-    setAxisBar('#axisBarY', data.accel_y);
-    setAxisBar('#axisBarZ', data.accel_z);
+    const mpuFault = data.mpu_ok === false;
+    $('#accelValue').textContent = mpuFault ? '—' : fmt(accel, 2);
+    $('#axisX').textContent = mpuFault ? '—' : signed(data.accel_x);
+    $('#axisY').textContent = mpuFault ? '—' : signed(data.accel_y);
+    $('#axisZ').textContent = mpuFault ? '—' : signed(data.accel_z);
+    setAxisBar('#axisBarX', mpuFault ? null : data.accel_x);
+    setAxisBar('#axisBarY', mpuFault ? null : data.accel_y);
+    setAxisBar('#axisBarZ', mpuFault ? null : data.accel_z);
     $('#fallCount').textContent = data.fall_event_count ?? 0;
     const motionCondition = $('#motionCondition');
-    const impact = accel > 2.5 || hazard === 'FALL_DETECTED';
-    motionCondition.className = `motion-condition ${impact ? 'impact' : 'stable'}`;
-    motionCondition.lastElementChild.textContent = impact ? 'IMPACT EVENT' : 'STABLE';
+    const impact = !mpuFault && (accel > 2.5 || hazard === 'FALL_DETECTED');
+    const freeFall = !mpuFault && !impact && accel < 0.4;
+    motionCondition.className = `motion-condition ${mpuFault || impact ? 'impact' : freeFall ? 'warning' : 'stable'}`;
+    motionCondition.lastElementChild.textContent = mpuFault ? 'I2C FAULT (0x68)' : (impact ? 'FALL IMPACT' : freeFall ? 'FREE-FALL' : 'STABLE');
 
     // Card 3: Gas
     const gas = Number(data.gas_ppm || 0);
-    $('#gasValue').textContent = fmt(gas, gas % 1 ? 1 : 0);
+    const gasFault = data.gas_ok === false;
+    $('#gasValue').textContent = gasFault ? '—' : fmt(gas, gas % 1 ? 1 : 0);
     const quality = $('#gasQuality');
-    quality.textContent = gas >= 600 ? 'DANGER ZONE' : gas >= 300 ? 'ELEVATED' : 'CLEAN AIR';
-    quality.className = `aqi-label ${gas >= 600 ? 'danger' : gas >= 300 ? 'warning' : 'clean'}`;
+    quality.textContent = gasFault ? 'ADC FAULT' : (gas >= 850 ? 'HIGH INDEX' : gas >= 700 ? 'ELEVATED INDEX' : 'BASELINE');
+    quality.className = `aqi-label ${gasFault ? 'danger' : gas >= 850 ? 'danger' : gas >= 700 ? 'warning' : 'clean'}`;
     const needle = $('#gasNeedle');
-    needle.style.left = `${Math.min(100, Math.max(0, gas / 800 * 100))}%`;
-    needle.className = `gas-needle active ${gas >= 600 ? 'danger' : gas >= 300 ? 'warning' : ''}`;
-    $('#gasSensorLive').className = 'sensor-live active';
+    needle.style.left = `${gasFault ? 0 : Math.min(100, Math.max(0, gas / 1000 * 100))}%`;
+    needle.className = `gas-needle ${gasFault ? '' : 'active'} ${!gasFault && gas >= 850 ? 'danger' : !gasFault && gas >= 700 ? 'warning' : ''}`;
+    $('#gasSensorLive').className = `sensor-live ${gasFault ? '' : 'active'}`;
+    const gasRaw = data.gas_raw;
+    const gasAdcV = data.gas_adc_v;
+    $('#gasDiagnostic').textContent = gasFault
+      ? 'ADC fault — check J7-3 (GPIO46) & MQ-2 power'
+      : (gasRaw == null || gasAdcV == null
+        ? 'ADC raw — · pin — V'
+        : `ADC raw ${fmt(gasRaw, 0)} · pin ${fmt(gasAdcV, 3)} V`);
 
-    // Card 4: Actuator Mirror
+    if ($('#mobileTempValue')) $('#mobileTempValue').textContent = `${fmt(temp, 1)}°`;
+    if ($('#mobileAccelValue')) $('#mobileAccelValue').textContent = mpuFault ? 'FAULT' : `${fmt(accel, 2)}g`;
+    if ($('#mobileGasValue')) $('#mobileGasValue').textContent = gasFault ? 'FAULT' : fmt(gas, gas % 1 ? 1 : 0);
+
+    // Card 4: Manual SOS Trigger + Hero Hardware Twin
+    renderSosCard(true, hazard === 'MANUAL_SOS');
     renderActuators(data);
 
     // Section 02 & 03
     renderLink(data);
     renderIncidents(data.incidents || []);
+    renderTelemetryHistory(data.history || []);
 
     // Sparklines
     const samples = (data.history || []).filter((item) => item.temperature_c !== null);
     if (samples.length) {
       drawSparkline($('#temperatureSpark'), samples.map((item) => item.temperature_c), c.temperature, 40, c.pointStroke);
-      drawSparkline($('#gasSpark'), samples.map((item) => item.gas_ppm), c.gas, 300, c.pointStroke);
+      drawSparkline($('#gasSpark'), samples.map((item) => item.gas_ppm), c.gas, 700, c.pointStroke);
       drawSparkline($('#motionSpark'), samples.map((item) => item.accel_magnitude_g), c.motion, 2.5, c.pointStroke);
     } else {
       drawEmptySparkline($('#temperatureSpark'), 'Awaiting P3T1755 samples…');
@@ -339,6 +395,47 @@
     return copy[hazard] || `Active hazard reported by the edge node: ${hazard}.`;
   }
 
+  function renderSosCard(isOnline, isTriggered) {
+    const card = $('#cardSos');
+    const badge = $('#sosBadge');
+    const box = $('#sosStatusBox');
+    const title = $('#sosStatusTitle');
+    const sub = $('#sosStatusSub');
+    const siren = $('#sosSirenState');
+    const detail = $('#sosDetail');
+    if (!card || !badge || !box || !title || !sub) return;
+
+    card.classList.toggle('sos-triggered', Boolean(isOnline && isTriggered));
+    box.classList.toggle('triggered', Boolean(isOnline && isTriggered));
+    box.classList.toggle('armed', Boolean(isOnline && !isTriggered));
+
+    if (!isOnline) {
+      badge.textContent = 'OFFLINE';
+      badge.className = 'mini-state';
+      title.textContent = 'OFFLINE';
+      sub.textContent = 'Awaiting FRDM-RW612 GPIO status';
+      if (siren) siren.textContent = 'STANDBY';
+      if (detail) detail.textContent = 'Pressing the physical user/boot button on the FRDM-RW612 node triggers an immediate local & SCADA emergency.';
+      return;
+    }
+
+    if (isTriggered) {
+      badge.textContent = 'TRIGGERED';
+      badge.className = 'mini-state emergency';
+      title.textContent = 'SOS TRIGGERED';
+      sub.textContent = 'Manual emergency activated from FRDM-RW612 button';
+      if (siren) siren.textContent = 'ALARMING';
+      if (detail) detail.textContent = 'Worker triggered manual emergency SOS. Dispatch response team and verify worker safety immediately.';
+    } else {
+      badge.textContent = 'ARMED';
+      badge.className = 'mini-state normal';
+      title.textContent = 'ARMED / READY';
+      sub.textContent = 'No manual SOS pressed on node';
+      if (siren) siren.textContent = 'STANDBY';
+      if (detail) detail.textContent = 'Physical user/boot button on FRDM-RW612 is armed for one-press emergency override.';
+    }
+  }
+
   function renderActuators(data) {
     const normal = $('#ledNormal'), warning = $('#ledWarning'), emergency = $('#ledEmergency');
     normal.className = `hardware-led green${data.led_normal ? ' active' : ''}`;
@@ -347,16 +444,21 @@
 
     const buzzer = $('#buzzerVisual');
     buzzer.className = `buzzer-dial${data.safety_state === 'EMERGENCY' ? ' active' : data.safety_state === 'WARNING' ? ' warning' : ''}`;
-    $('#buzzerStatus').textContent = data.buzzer_active ? 'BUZZER ACTIVE' : 'BUZZER OFF';
+    $('#buzzerStatus').textContent = data.buzzer_active ? 'SOUNDING' : 'OFF';
     $('#buzzerMode').textContent = data.buzzer_mode === 'WARNING_BEEP_200MS' ? '200MS WARNING BEEP' : data.buzzer_mode === 'CONTINUOUS_RAPID_ALARM' ? 'CONTINUOUS RAPID ALARM' : 'OUTPUT IDLE';
 
     const actuator = $('#actuatorState');
     actuator.textContent = data.safety_state === 'EMERGENCY' ? 'EMERGENCY' : data.safety_state === 'WARNING' ? 'WARNING' : 'NOMINAL';
     actuator.className = data.safety_state === 'EMERGENCY' ? 'emergency' : data.safety_state === 'WARNING' ? 'warning' : 'nominal';
+
+    const queued = Math.max(0, Number(data.offline_queue_count || 0));
+    if ($('#heroQueueCount')) {
+      $('#heroQueueCount').innerHTML = `${queued} <small>PKTS</small>`;
+    }
   }
 
   function renderLink(data) {
-    const link = ['Connected', 'Reconnecting', 'Disconnected', 'Buffered'].includes(data.link_state) ? data.link_state : 'Disconnected';
+    const link = data.has_telemetry ? 'Connected' : (data.link_state === 'Reconnecting' ? 'Connecting' : ['Connected', 'Connecting', 'Disconnected', 'Buffered'].includes(data.link_state) ? data.link_state : 'Disconnected');
     const node = $('#nodeIndicator');
     node.className = `node-indicator ${link.toLowerCase()}`;
     $('#nodeIndicatorText').textContent = link.toUpperCase();
@@ -369,7 +471,7 @@
     $('#queueValue').innerHTML = `${queued} <small>PACKETS</small>`;
     $('#queueBar').style.width = `${Math.min(100, queued / 1000 * 100)}%`;
     $('#serialStatusValue').textContent = (data.serial_status || 'Disabled').toUpperCase();
-    $('#nodeFootnote').textContent = link === 'Connected' ? `Telemetry source ${data.link_source || 'unknown'} · latest message ID: ${data.id ?? 'pending'}.` : link === 'Reconnecting' ? 'Wireless link interrupted — buffered packets may be queued on the edge node.' : link === 'Buffered' ? `${queued} packet(s) buffered locally while the wireless link is unavailable.` : 'Awaiting node telemetry packet.';
+    $('#nodeFootnote').textContent = link === 'Connected' ? `Telemetry source ${data.link_source || 'unknown'} · latest message ID: ${data.id ?? 'pending'}.` : link === 'Connecting' ? 'Opening the telemetry link and waiting for a fresh node packet.' : link === 'Buffered' ? `${queued} packet(s) buffered locally while the wireless link is unavailable.` : 'Awaiting node telemetry packet.';
   }
 
   function renderIncidents(incidents) {
@@ -389,16 +491,47 @@
     }).join('');
   }
 
+  function renderTelemetryHistory(history) {
+    const rows = $('#telemetryLogRows');
+    if (!rows) return;
+    const allSamples = Array.isArray(history) ? history.slice(-120) : [];
+    const recent = [...allSamples].reverse().slice(0, 20);
+    $('#telemetryLogCount').textContent = allSamples.length;
+    if (!recent.length) {
+      rows.innerHTML = '<tr><td colspan="6" class="empty-row">Waiting for accepted hardware telemetry…</td></tr>';
+      return;
+    }
+    rows.innerHTML = recent.map((sample) => {
+      const receivedAt = Number(sample.received_at_ms);
+      const time = Number.isFinite(receivedAt) && receivedAt > 0 ? formatTime(new Date(receivedAt).toISOString()) : '—';
+      const stateName = String(sample.safety_state || 'OFFLINE');
+      const hazard = String(sample.hazard_type || 'NONE');
+      return `<tr><td>${escapeHTML(time)}</td><td>${escapeHTML(sample.id ?? '—')}</td><td data-label="TEMP °C">${escapeHTML(fmt(sample.temperature_c, 1))}</td><td data-label="MOTION g">${escapeHTML(fmt(sample.accel_magnitude_g, 2))}</td><td data-label="GAS INDEX">${escapeHTML(fmt(sample.gas_ppm, 0))}</td><td><span class="severity-tag ${stateName.toLowerCase()}">${escapeHTML(stateName)}</span> · ${escapeHTML(hazard)}</td></tr>`;
+    }).join('');
+  }
+
   async function fetchStatus() {
     try {
       const response = await fetch('/api/status', { cache: 'no-store', headers: { 'Accept': 'application/json' } });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       renderStatus(await response.json());
     } catch (error) {
-      $('#connectionBadge').dataset.link = 'Reconnecting';
-      $('#connectionText').textContent = 'RECONNECTING';
-      $('#nodeIndicator').className = 'node-indicator reconnecting';
-      $('#nodeIndicatorText').textContent = 'RECONNECTING';
+      const receivedAtMs = Number(state.data?.received_at_ms);
+      const sampleAgeMs = Date.now() - receivedAtMs;
+      if (state.data?.has_telemetry && (!Number.isFinite(receivedAtMs) || sampleAgeMs > TELEMETRY_STALE_MS)) {
+        renderStatus({
+          ...state.data,
+          has_telemetry: false,
+          link_state: 'Disconnected',
+          safety_state: 'OFFLINE',
+          hazard_type: 'NONE'
+        });
+        return;
+      }
+      $('#connectionBadge').dataset.link = 'Connecting';
+      $('#connectionText').textContent = 'CONNECTING';
+      $('#nodeIndicator').className = 'node-indicator connecting';
+      $('#nodeIndicatorText').textContent = 'CONNECTING';
       $('#nodeFootnote').textContent = 'Dashboard API unavailable — retrying connection.';
     }
   }
@@ -424,6 +557,15 @@
   function exportJSON() {
     downloadFile(`rw612-incidents-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(state.incidents, null, 2), 'application/json');
     showToast(`Exported ${state.incidents.length} event(s) to JSON.`);
+  }
+
+  function exportTelemetryCSV() {
+    const samples = Array.isArray(state.data?.history) ? state.data.history : [];
+    const columns = ['received_at_ms', 'timestamp_ms', 'id', 'temperature_c', 'accel_magnitude_g', 'accel_x', 'accel_y', 'accel_z', 'gas_ppm', 'safety_state', 'hazard_type', 'source'];
+    const quote = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
+    const csv = [columns.join(','), ...samples.map((sample) => columns.map((key) => quote(sample[key])).join(','))].join('\r\n');
+    downloadFile(`rw612-telemetry-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
+    showToast(`Exported ${samples.length} telemetry sample(s) to CSV.`);
   }
 
   function stopAudio() {
@@ -503,133 +645,43 @@
     } catch (error) { showToast(error.message); }
   }
 
-  async function triggerSimulation(action) {
-    try {
-      const resp = await fetch('/api/simulate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action })
-      });
-      const res = await resp.json();
-      if (!resp.ok) throw new Error(res.error || `HTTP ${resp.status}`);
-      if (res.data) renderStatus(res.data);
-      showToast(`Simulation triggered: ${action.replace('_', ' ').toUpperCase()}`);
-    } catch (err) {
-      showToast(`Simulation error: ${err.message}`);
-    }
-  }
-
-  async function disconnectWebSerial() {
-    if (state.serialReader) {
-      try {
-        await state.serialReader.cancel();
-      } catch (_) {}
-      state.serialReader = null;
-    }
-    if (state.serialPort) {
-      try {
-        await state.serialPort.close();
-      } catch (_) {}
-      state.serialPort = null;
-    }
-    state.serialConnected = false;
-    const btn = $('#serialConnectBtn');
-    if (btn) {
-      btn.classList.remove('connected');
-      $('#serialBtnText').textContent = 'USB DIRECT';
-    }
-    showToast('USB Serial disconnected.');
-  }
-
-  async function toggleWebSerial() {
-    if (state.serialConnected) {
-      await disconnectWebSerial();
-      return;
-    }
-    if (!('serial' in navigator)) {
-      showToast('Web Serial API requires Chrome, Edge, or Opera over HTTPS / localhost.');
-      return;
-    }
-    try {
-      const port = await navigator.serial.requestPort();
-      await port.open({ baudRate: 115200 });
-      state.serialPort = port;
-      state.serialConnected = true;
-
-      const btn = $('#serialConnectBtn');
-      if (btn) {
-        btn.classList.add('connected');
-        $('#serialBtnText').textContent = 'CONNECTED';
-      }
-      showToast('USB Serial connected @ 115200 baud.');
-
-      const textDecoder = new TextDecoderStream();
-      port.readable.pipeTo(textDecoder.writable).catch(() => {});
-      const reader = textDecoder.readable.getReader();
-      state.serialReader = reader;
-
-      let lineBuf = '';
-      while (state.serialConnected) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        lineBuf += value;
-        const lines = lineBuf.split('\n');
-        lineBuf = lines.pop();
-        for (const raw of lines) {
-          const line = raw.trim();
-          if (!line.includes('[TELEMETRY]')) continue;
-          const jsonText = line.split('[TELEMETRY]')[1].trim();
-          try {
-            const payload = JSON.parse(jsonText);
-            fetch('/api/telemetry', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
-            }).then(r => r.json()).then(res => {
-              if (res.data) renderStatus(res.data);
-            }).catch(() => {});
-
-            payload.link_state = 'Connected';
-            payload.link_source = 'USB Serial (Web Serial)';
-            payload.has_telemetry = true;
-            payload.received_at_ms = Date.now();
-            payload.safety_state = payload.state || payload.safety_state || 'NORMAL';
-            payload.hazard_type = payload.hazard || payload.hazard_type || 'NONE';
-            payload.temperature_c = payload.temp ?? payload.temperature_c;
-            payload.gas_ppm = payload.gas ?? payload.gas_ppm;
-            payload.accel_magnitude_g = payload.accel ?? payload.accel_magnitude_g;
-            payload.sos_active = payload.sos ?? payload.sos_active ?? false;
-            renderStatus(payload);
-          } catch (pe) {
-            console.debug('JSON parse error from serial line:', pe);
-          }
-        }
-      }
-    } catch (err) {
-      if (err.name !== 'NotFoundError') {
-        showToast(`Serial error: ${err.message}`);
-      }
-      await disconnectWebSerial();
-    }
-  }
-
   function bindEvents() {
     $('#hazardFilter').addEventListener('change', () => renderIncidents(state.incidents));
     $('#exportCsv').addEventListener('click', exportCSV);
     $('#exportJson').addEventListener('click', exportJSON);
+    $('#exportTelemetryCsv').addEventListener('click', exportTelemetryCSV);
     $('#audioButton').addEventListener('click', toggleAudio);
 
-    const serialBtn = $('#serialConnectBtn');
-    if (serialBtn) {
-      serialBtn.addEventListener('click', toggleWebSerial);
+    const mobileMetaToggle = $('#mobileMetaToggle');
+    const mobileMetaDetails = $('#mobileMetaDetails');
+    if (mobileMetaToggle && mobileMetaDetails) {
+      mobileMetaToggle.addEventListener('click', () => {
+        const expanded = mobileMetaToggle.getAttribute('aria-expanded') === 'true';
+        mobileMetaToggle.setAttribute('aria-expanded', String(!expanded));
+        mobileMetaDetails.hidden = expanded;
+      });
     }
 
-    document.querySelectorAll('.sim-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const action = btn.dataset.action;
-        if (action) triggerSimulation(action);
+    const techSpecsToggle = $('#techSpecsToggle');
+    const telemetrySection = $('#telemetrySection');
+    if (techSpecsToggle && telemetrySection) {
+      const applyTechSpecs = (enabled) => {
+        telemetrySection.classList.toggle('show-tech-specs', enabled);
+        telemetrySection.querySelectorAll('.card-specs').forEach((el) => {
+          el.open = enabled;
+        });
+        techSpecsToggle.setAttribute('aria-pressed', String(enabled));
+        techSpecsToggle.classList.toggle('active', enabled);
+      };
+      let savedSpecs = false;
+      try { savedSpecs = localStorage.getItem('rw612-tech-specs') === '1'; } catch (_) { }
+      applyTechSpecs(savedSpecs);
+      techSpecsToggle.addEventListener('click', () => {
+        const next = !telemetrySection.classList.contains('show-tech-specs');
+        applyTechSpecs(next);
+        try { localStorage.setItem('rw612-tech-specs', next ? '1' : '0'); } catch (_) { }
       });
-    });
+    }
 
     const themeBtn = $('#themeToggle');
     if (themeBtn) {
@@ -642,8 +694,10 @@
 
     window.addEventListener('online', fetchStatus);
     window.addEventListener('offline', () => {
-      $('#connectionBadge').dataset.link = 'Reconnecting';
-      $('#connectionText').textContent = 'BROWSER OFFLINE';
+      $('#connectionBadge').dataset.link = 'Connecting';
+      $('#connectionText').textContent = 'CONNECTING';
+      $('#nodeIndicator').className = 'node-indicator connecting';
+      $('#nodeIndicatorText').textContent = 'CONNECTING';
     });
   }
 

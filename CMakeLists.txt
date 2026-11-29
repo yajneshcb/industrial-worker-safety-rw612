@@ -59,7 +59,7 @@ mcux_add_include(
              examples/_boards/frdmrw612/wifi_examples/common
 )
 
-mcux_add_macro(CC "-DUSE_RTOS=1 -D_POSIX_SOURCE -DCONFIG_MONOLITHIC_WIFI=1 -DCONFIG_SOC_SERIES_RW6XX_REVISION_A2=1")
+mcux_add_macro(CC "-DUSE_RTOS=1 -D_POSIX_SOURCE -DCONFIG_MONOLITHIC_WIFI=1 -DCONFIG_SOC_SERIES_RW6XX_REVISION_A2=1 -DMBEDTLS_USER_CONFIG_FILE=\\\"app_mbedtls_user_config.h\\\"")
 
 # Wi-Fi occupies additional SRAM on RW612. Use NXP's Wi-Fi memory layout.
 mcux_remove_armgcc_linker_script(

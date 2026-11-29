@@ -1,7 +1,11 @@
 (() => {
   'use strict';
   const $ = (selector) => document.querySelector(selector);
-  const TELEMETRY_STALE_MS = 10000;
+  const TELEMETRY_STALE_MS = 15000;
+  function getReferenceNowMs(data) {
+    const serverMs = data?.server_time ? Date.parse(data.server_time) : NaN;
+    return Number.isFinite(serverMs) ? serverMs : Date.now();
+  }
   const fmt = (value, digits = 1) => Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '—';
   const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 
@@ -140,7 +144,7 @@
 
   function renderStatus(data) {
     const receivedAtMs = Number(data?.received_at_ms);
-    const sampleAgeMs = Date.now() - receivedAtMs;
+    const sampleAgeMs = getReferenceNowMs(data) - receivedAtMs;
     if (data?.has_telemetry && (!Number.isFinite(receivedAtMs) || sampleAgeMs > TELEMETRY_STALE_MS)) {
       data = {
         ...data,
@@ -375,7 +379,7 @@
 
     // Packet stats
     $('#packetCount').textContent = String(data.packets_received || 0).padStart(6, '0');
-    const age = data.received_at_ms ? Math.max(0, Date.now() - Number(data.received_at_ms)) : null;
+    const age = data.received_at_ms ? Math.max(0, getReferenceNowMs(data) - Number(data.received_at_ms)) : null;
     $('#sampleAge').textContent = age === null ? '—' : age < 1000 ? `${age}ms` : `${(age / 1000).toFixed(1)}s`;
 
     updateAudioForState(safety);

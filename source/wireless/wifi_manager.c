@@ -240,6 +240,11 @@ bool WIFI_Manager_IsConnected(void)
     return g_wifiConnected;
 }
 
+bool WIFI_Manager_CanQueue(void)
+{
+    return (s_payloadQueue != NULL) && g_wifiConnected && (uxQueueMessagesWaiting(s_payloadQueue) == 0U);
+}
+
 bool WIFI_Manager_QueuePayload(const char *payload)
 {
     if ((payload == NULL) || (s_payloadQueue == NULL) || !g_wifiConnected)

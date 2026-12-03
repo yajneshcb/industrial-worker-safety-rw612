@@ -328,10 +328,11 @@
     setAxisBar('#axisBarZ', mpuFault ? null : data.accel_z);
     $('#fallCount').textContent = data.fall_event_count ?? 0;
     const motionCondition = $('#motionCondition');
-    const impact = !mpuFault && (accel > 2.5 || hazard === 'FALL_DETECTED');
-    const freeFall = !mpuFault && !impact && accel < 0.4;
-    motionCondition.className = `motion-condition ${mpuFault || impact ? 'impact' : freeFall ? 'warning' : 'stable'}`;
-    motionCondition.lastElementChild.textContent = mpuFault ? 'I2C FAULT (0x68)' : (impact ? 'FALL IMPACT' : freeFall ? 'FREE-FALL' : 'STABLE');
+    const impact = !mpuFault && hazard === 'FALL_DETECTED';
+    const highSpike = !mpuFault && !impact && accel > 2.2;
+    const freeFall = !mpuFault && !impact && !highSpike && accel < 0.75;
+    motionCondition.className = `motion-condition ${mpuFault || impact ? 'impact' : (freeFall || highSpike) ? 'warning' : 'stable'}`;
+    motionCondition.lastElementChild.textContent = mpuFault ? 'I2C FAULT (0x68)' : (impact ? 'FALL IMPACT' : highSpike ? 'HIGH-G SPIKE' : freeFall ? 'FREE-FALL' : 'STABLE');
 
     // Card 3: Gas
     const gas = Number(data.gas_ppm || 0);

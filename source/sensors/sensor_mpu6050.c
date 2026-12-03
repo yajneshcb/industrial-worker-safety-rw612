@@ -41,6 +41,9 @@ static bool     s_mpuInitialized    = false;
 static uint32_t s_mpuConsecutiveErr = 0U;
 static uint32_t s_mpuTotalErr       = 0U;
 static uint32_t s_mpuReinitCounter  = 0U;
+static uint32_t s_zeroBurstCount    = 0U;
+static float    s_accelScale        = MPU6050_ACCEL_SCALE_8G;
+static bool     s_scaleCalibrated   = false;
 
 /*******************************************************************************
  * Internal Helpers
@@ -209,9 +212,39 @@ bool SENSOR_MPU6050_Read(Mpu6050Data_t *out_data)
             int16_t gy = (int16_t)(((uint16_t)rawBuf[10] << 8) | (uint16_t)rawBuf[11]);
             int16_t gz = (int16_t)(((uint16_t)rawBuf[12] << 8) | (uint16_t)rawBuf[13]);
 
-            out_data->accel_x_g  = (float)ax / MPU6050_ACCEL_SCALE_8G;
-            out_data->accel_y_g  = (float)ay / MPU6050_ACCEL_SCALE_8G;
-            out_data->accel_z_g  = (float)az / MPU6050_ACCEL_SCALE_8G;
+            /* If the MPU-6050 browns out and resets into SLEEP mode (PWR_MGMT_1=0x40), it still
+             * ACKs I2C reads with all-zero samples. Wake and reconfigure it automatically. */
+            if ((ax == 0) && (ay == 0) && (az == 0) && (gx == 0) && (gy == 0) && (gz == 0))
+            {
+                if (++s_zeroBurstCount >= 10U)
+                {
+                    s_zeroBurstCount = 0U;
+                    (void)MPU6050_TryConfigure();
+                }
+                RecordFailure(out_data);
+                return false;
+            }
+            s_zeroBurstCount = 0U;
+
+            /* Some GY-521 clones (e.g. WHO_AM_I=0x70) ignore ACCEL_CONFIG=0x10 (+/-8g) and remain
+             * at +/-4g or +/-2g. Normalize resting magnitude to ~1.0g on the first valid sample. */
+            if (!s_scaleCalibrated)
+            {
+                float raw_g = sqrtf(((float)ax * (float)ax + (float)ay * (float)ay + (float)az * (float)az)) / MPU6050_ACCEL_SCALE_8G;
+                if (raw_g > 1.5f)
+                {
+                    s_accelScale = MPU6050_ACCEL_SCALE_8G * raw_g;
+                }
+                else
+                {
+                    s_accelScale = MPU6050_ACCEL_SCALE_8G;
+                }
+                s_scaleCalibrated = true;
+            }
+
+            out_data->accel_x_g  = (float)ax / s_accelScale;
+            out_data->accel_y_g  = (float)ay / s_accelScale;
+            out_data->accel_z_g  = (float)az / s_accelScale;
 
             out_data->gyro_x_dps = (float)gx / MPU6050_GYRO_SCALE_250DPS;
             out_data->gyro_y_dps = (float)gy / MPU6050_GYRO_SCALE_250DPS;
@@ -224,6 +257,10 @@ bool SENSOR_MPU6050_Read(Mpu6050Data_t *out_data)
     }
 
     RecordFailure(out_data);
+    if ((s_mpuConsecutiveErr % MPU6050_REINIT_PERIOD) == 0U)
+    {
+        (void)MPU6050_TryConfigure();
+    }
     return false;
 }
 

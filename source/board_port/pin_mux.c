@@ -9,9 +9,12 @@
  *  - GPIO_17: Flexcomm 2 I2C SCL (P3T1755 & MPU-6050 bus)
  *  - GPIO_11: SW2 Onboard Emergency SOS Push Button (Active LOW)
  *  - GPIO_4:  Active Buzzer actuator
- *  - GPIO_5:  Status LED Normal (Green)
- *  - GPIO_6:  Status LED Warning (Yellow)
- *  - GPIO_7:  Status LED Emergency (Red)
+ *  - GPIO_5:  Status LED Normal (External Green)
+ *  - GPIO_6:  Status LED Warning (External Yellow)
+ *  - GPIO_7:  Status LED Emergency (External Red)
+ *  - GPIO_0:  Onboard RGB LED Blue
+ *  - GPIO_1:  Onboard RGB LED Red
+ *  - GPIO_12: Onboard RGB LED Green
  *  - GPIO_46: ADC0 Channel 4 input (Header J7 Pin 3, MQ-2 analog voltage via divider)
  */
 
@@ -34,19 +37,21 @@ void BOARD_InitPins(void)
     /* 2. Flexcomm 2 I2C on GPIO_16 (SDA) and GPIO_17 (SCL) */
     IO_MUX_SetPinMux(IO_MUX_FC2_I2C_16_17);
 
-    /* 3. Actuator GPIO outputs on Port 0 (Buzzer & Status LEDs) with strongest drive */
+    /* 3. Actuator GPIO outputs on Port 0 (Buzzer, External LEDs & Onboard RGB LED) with strongest drive */
+    IO_MUX_SetPinMux(IO_MUX_GPIO0);
+    IO_MUX_SetPinMux(IO_MUX_GPIO1);
     IO_MUX_SetPinMux(IO_MUX_GPIO4);
     IO_MUX_SetPinMux(IO_MUX_GPIO5);
     IO_MUX_SetPinMux(IO_MUX_GPIO6);
     IO_MUX_SetPinMux(IO_MUX_GPIO7);
+    IO_MUX_SetPinMux(IO_MUX_GPIO12);
+    IO_MUX_SetPinConfig(0U, IO_MUX_PinConfigNoPullDriveStrongest);
+    IO_MUX_SetPinConfig(1U, IO_MUX_PinConfigNoPullDriveStrongest);
     IO_MUX_SetPinConfig(4U, IO_MUX_PinConfigNoPullDriveStrongest);
     IO_MUX_SetPinConfig(5U, IO_MUX_PinConfigNoPullDriveStrongest);
     IO_MUX_SetPinConfig(6U, IO_MUX_PinConfigNoPullDriveStrongest);
     IO_MUX_SetPinConfig(7U, IO_MUX_PinConfigNoPullDriveStrongest);
-    /* LEDs are driven as GPIO outputs; leave all three pads without bias resistors. */
-    IO_MUX_SetPinConfig(5U, IO_MUX_PinConfigNoPull);
-    IO_MUX_SetPinConfig(6U, IO_MUX_PinConfigNoPull);
-    IO_MUX_SetPinConfig(7U, IO_MUX_PinConfigNoPull);
+    IO_MUX_SetPinConfig(12U, IO_MUX_PinConfigNoPullDriveStrongest);
 
     /* 4. Onboard Emergency SOS Push Button (SW2) on GPIO_11 */
     IO_MUX_SetPinMux(IO_MUX_GPIO11);

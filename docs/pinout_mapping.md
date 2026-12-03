@@ -23,8 +23,8 @@ Add the listed label to **both ends** of each jumper. Wire colors below are sugg
 | `MPU-AD0` | MPU-6050 `AD0` | `GND-COM` | Black | Sets expected I2C address to `0x68`. |
 | `PWR-5V-MQ2` | Board J3-10 (`5V0`, `ARD 5V0`) | MQ-2 module `VCC` | Orange | Verify the module accepts 5 V. The MQ-2 heater can draw substantially more current than a logic sensor. |
 | `MQ2-GND` | MQ-2 module `GND` | `GND-COM` | Black | Common ground is required for analog measurement. |
-| `MQ2-AOUT-5V` | MQ-2 module `AOUT` | Divider top resistor, 36 kΩ | Purple | Divider input. Do not connect directly to the MCU. |
-| `MQ2-AOUT-ADC` | Junction of 36 kΩ and 10 kΩ resistors | Board J7-3 (`GPIO46`, `LCD_MOSI`, ADC0 channel 4) | Violet | ADC node. Firmware selects GAU GPADC0 channel 4. |
+| `MQ2-AOUT-5V` | MQ-2 module `AOUT` | Divider top resistor, 47 kΩ | Purple | Divider input. Do not connect directly to the MCU. |
+| `MQ2-AOUT-ADC` | Junction of 47 kΩ and 10 kΩ resistors | Board J7-3 (`GPIO46`, `LCD_MOSI`, ADC0 channel 4) | Violet | ADC node. Firmware selects GAU GPADC0 channel 4. |
 | `MQ2-DIV-GND` | Divider bottom resistor, 10 kΩ | `GND-COM` | Black | Completes divider. |
 | `BUZZER-VCC` | Board rail matching buzzer module rating | Active buzzer module `VCC` (if present) | Per module | Check the module's allowed supply voltage; do not assume it accepts 5 V. |
 | `BUZZER-SIG` | Board J1-1 (`GPIO4`, `I2S`) | Active buzzer module `SIG` / driver input | White | Firmware uses active-high. If using a bare buzzer or unknown-current module, add a suitable transistor driver; do not assume it is safe to drive directly. |
@@ -40,11 +40,11 @@ The onboard P3T1755 temperature sensor is on the shared I2C bus at `0x48`; it ne
 Wire this series/shunt divider:
 
 ```text
-MQ-2 AOUT ── 36 kΩ ──┬── J7-3 / GPIO46 / ADC0 channel 4
+MQ-2 AOUT ── 47 kΩ ──┬── J7-3 / GPIO46 / ADC0 channel 4
                       └── 10 kΩ ── GND-COM
 ```
 
-With a 5.0 V AOUT maximum, the ideal divider output is about 1.09 V (`5 × 10 / (36 + 10)`), below the configured 1.2 V ADC reference. NXP's FRDM-RW612 ADC example identifies J7-3/GPIO46 and notes the analog input should be above 0.2 V for that example. Confirm the actual module AOUT range and measure the divider node before attaching it to the board. The divider does not calibrate the MQ-2 concentration.
+With a 5.0 V AOUT maximum, the ideal divider output is about 0.88 V (`5 × 10 / (47 + 10)`), below the configured 1.2 V ADC reference. NXP's FRDM-RW612 ADC example identifies J7-3/GPIO46 and notes the analog input should be above 0.2 V for that example. Confirm the actual module AOUT range and measure the divider node before attaching it to the board. The divider does not calibrate the MQ-2 concentration.
 
 ## Header quick reference
 
@@ -59,9 +59,10 @@ With a 5.0 V AOUT maximum, the ideal divider output is about 1.09 V (`5 × 10 / 
 | J7 | 6 | GPIO17 / I2C_SCL | Alternate SCL connection |
 | J7 | 8 | GPIO16 / I2C_SDA | Alternate SDA connection |
 | J1 | 1 | GPIO4 / I2S | Buzzer driver signal |
-| J1 | 7 | GPIO5 / MCLK | Green LED |
-| J2 | 6 | GPIO6 / ARD_D10 | Yellow LED |
-| J2 | 12 | GPIO7 / ARD_D13 | Red LED |
+| J1 | 7 | GPIO5 / MCLK | Green LED (external) |
+| J2 | 6 | GPIO6 / ARD_D10 | Yellow LED (external) |
+| J2 | 12 | GPIO7 / ARD_D13 | Red LED (external) |
+| Onboard | — | GPIO0 / GPIO1 / GPIO12 | Onboard RGB LED (Blue / Red / Green, mirrored with external LEDs) |
 
 ## Build and flash workflow
 
@@ -71,7 +72,7 @@ The host machine compiling firmware needs the RW612 MCUXpresso SDK and the exten
 
 ## Firmware/hardware caveats
 
-- Current firmware telemetry is available over USB serial. The firmware Wi-Fi manager is still a placeholder; the board does not yet POST telemetry to the dashboard over Wi-Fi.
+- Firmware streams telemetry over both USB serial (115200 baud) and Wi-Fi HTTPS (`POST /api/telemetry`), with a 16-entry offline ring buffer that queues packets during Wi-Fi outages and flushes them on reconnect.
 - The firmware selects the GPIO46 pad mux and GAU GPADC0 channel 4 for J7-3; verify the full sensor-to-dashboard path on a real board with measured divider voltage and live ADC output.
 - `gas` is an uncalibrated relative index while `MQ2_R0_OHMS` is zero. Do not call it PPM or use it as a certified gas alarm.
 

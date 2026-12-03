@@ -96,6 +96,11 @@ void BOARD_InitHardware(void);
 #define BOARD_LED_WARNING_PIN         6U                       /* Header J2 Pin 6 (GPIO6 / ARD_D10 - Yellow LED) */
 #define BOARD_LED_EMERGENCY_PIN       7U                       /* Header J2 Pin 12 (GPIO7 / ARD_D13 - Red LED) */
 
+/* ---- Onboard RGB LED (Port 0) — FRDM-RW612 SDK board_comp.h ---- */
+#define BOARD_RGB_RED_GPIO_PIN        1U                       /* Onboard RGB Red */
+#define BOARD_RGB_GREEN_GPIO_PIN      12U                      /* Onboard RGB Green */
+#define BOARD_RGB_BLUE_GPIO_PIN       0U                       /* Onboard RGB Blue */
+
 /* Set to 1 if using an active-LOW buzzer module; 0 for standard active-HIGH (default) */
 #define BUZZER_ACTIVE_LOW             0
 
@@ -116,8 +121,8 @@ void BOARD_InitHardware(void);
 #define THRESHOLD_GAS_WARNING_PPM      700.0f                  /* Gas Index warning (clean-air bench baseline ~590) */
 #define THRESHOLD_GAS_EMERGENCY_PPM    850.0f                  /* Gas Index emergency */
 
-#define THRESHOLD_FALL_ACCEL_MIN_G     0.4f                    /* Free-fall lower threshold (<0.4g) */
-#define THRESHOLD_FALL_IMPACT_MAX_G    2.5f                    /* Impact shock threshold (>2.5g) */
+#define THRESHOLD_FALL_ACCEL_MIN_G     0.75f                   /* Free-fall lower threshold (<0.75g) */
+#define THRESHOLD_FALL_IMPACT_MAX_G    2.2f                    /* Impact shock threshold (>2.2g) */
 
 /*******************************************************************************
  * Wireless & Dashboard Configuration
